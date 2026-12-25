@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:media_kit/media_kit.dart';
 
 import 'src/screens/home_shell.dart';
 import 'src/theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
   runApp(const RelayApp());
 }
 

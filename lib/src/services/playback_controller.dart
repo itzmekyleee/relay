@@ -2,113 +2,72 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import '../models/video_result.dart';
 import 'history_service.dart';
 import 'player_queue.dart';
-import 'stream_resolver.dart';
 import 'youtube_api.dart';
 
-/// Cached stream options with a timestamp for TTL-based expiry.
-class CacheEntry {
-  const CacheEntry({
-    required this.options,
-    required this.timestamp,
-  });
-  final List<StreamOption> options;
-  final DateTime timestamp;
-}
-
-/// Owns the native media player ([Player]) and the session watch history,
+/// Owns the YouTube IFrame player controller and the session watch history,
 /// surviving across tabs so playback continues while browsing. Also records
 /// local play history, implements shuffle / continuous "radio" playback for
-/// playlists, fetches related videos for the player screen, and supports
-/// quality selection.
+/// playlists, and fetches related videos for the player screen.
 ///
-/// Videos are played directly as streams resolved by [StreamResolver], so
-/// there is no YouTube embed / web chrome — the player looks fully native.
+/// Videos are played by the official YouTube IFrame Player API (embedded in a
+/// WebView), so playback keeps working without fragile stream extraction.
 class PlaybackController extends ChangeNotifier {
   PlaybackController({required this.history}) {
-    engine = Player();
-    _sub = engine.stream.playlist.listen((_) {
-      error = null;
-      ended = false;
-      notifyListeners();
-    });
-    _completedSub = engine.stream.completed.listen((done) {
-      if (done) _handleEnded();
-    });
-    _playingSub = engine.stream.playing.listen((_) => notifyListeners());
-    _errorSub = engine.stream.error.listen((message) {
-      error = _sanitizeError(message);
-      notifyListeners();
-    });
-    unawaited(_loadPrefs());
+    youtube = YoutubePlayerController(
+      params: const YoutubePlayerParams(
+        showControls: false,
+        showFullscreenButton: false,
+        enableKeyboard: false,
+        privacyEnhancedMode: false,
+        origin: 'https://www.youtube.com',
+        videoStateUpdateInterval: 200,
+      ),
+      onWebResourceError: (resourceError) {
+        // Only surface main-frame failures; sub-resource failures are noisy.
+        if (resourceError.isForMainFrame == true) {
+          error = 'Could not load the YouTube player.\nCheck your connection '
+              'and try again.';
+          _loading = false;
+          notifyListeners();
+        }
+      },
+    );
+    _valueSub = youtube.stream.listen(_onValueChanged);
+    _stateSub = youtube.videoStateStream.listen(_onVideoState);
   }
 
-  static const String _prefQualityKey = 'relay.preferred_quality_height';
-
-  static const Map<String, String> _streamHeaders = {
-    'User-Agent':
-        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36',
-    'Referer': 'https://www.youtube.com/',
-    'Origin': 'https://www.youtube.com',
-  };
-
-  late final Player engine;
-  late final StreamSubscription _sub;
-  late final StreamSubscription _completedSub;
-  late final StreamSubscription _playingSub;
-  late final StreamSubscription _errorSub;
+  late final YoutubePlayerController youtube;
+  late final StreamSubscription<YoutubePlayerValue> _valueSub;
+  late final StreamSubscription<YoutubeVideoState> _stateSub;
 
   final PlayerQueue _queue = PlayerQueue();
   final HistoryService history;
   final Random _random = Random();
-  final StreamResolver _resolver = const StreamResolver();
-  final Map<String, CacheEntry> _streamCache = {};
 
-  CacheEntry? _fetchCached(String videoId) {
-    final entry = _streamCache[videoId];
-    if (entry != null && DateTime.now().difference(entry.timestamp) < _cacheTtl) {
-      return entry;
-    }
-    return null;
-  }
-
-  void _expireCacheEntry(String videoId) {
-    _streamCache.remove(videoId);
-  }
-
-  static const Duration _cacheTtl = Duration(hours: 3);
+  final StreamController<Duration> _positionController =
+      StreamController<Duration>.broadcast();
 
   String? error;
   bool ended = false;
   bool shuffle = false;
   bool _loading = false;
 
-  /// The stream option currently playing (null until a stream resolves).
-  StreamOption? currentQuality;
+  YoutubePlayerValue _value = YoutubePlayerValue();
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  double _volume = 100;
+  int _loadToken = 0;
 
-  /// Preferred maximum quality height (0 = best available). Persisted.
-  int preferredQualityHeight = 0;
-
-  SharedPreferences? _prefs;
 
   /// Related videos for the currently playing item (player screen list).
   List<VideoResult> related = const [];
   bool relatedLoading = false;
   String? _relatedForId;
-
-  /// Incremented on each load so a slow resolution can't clobber a newer one.
-  int _loadToken = 0;
-
-  /// When true and the playlist is exhausted, playback continues with random
-  /// picks from [_radioPool] (used by the Music "Shuffle" mode).
-  bool _radio = false;
-  List<VideoResult> _radioPool = const [];
 
   VideoResult? get current => _queue.current;
 
@@ -118,38 +77,115 @@ class PlaybackController extends ChangeNotifier {
   /// True when there is a previous entry in the session watch history.
   bool get hasPrevious => _queue.hasPrevious;
 
-  /// Whether the native player is currently producing audio.
-  bool get isPlaying => engine.state.playing;
+  /// Whether the player is currently playing (or buffering to keep playing).
+  bool get isPlaying =>
+      _value.playerState == PlayerState.playing ||
+      _value.playerState == PlayerState.buffering;
 
-  /// True while a stream is being resolved / opened.
+  /// True while the player is stalled waiting for data.
+  bool get isBuffering => _value.playerState == PlayerState.buffering;
+
+  /// True while a video is being loaded / initialized.
   bool get isLoading => _loading;
 
-  /// Resolved quality options for the current video (empty until resolved).
-  List<StreamOption> get availableQualities =>
-      current == null
-          ? const []
-          : (_fetchCached(current!.videoId)?.options ?? const []);
+  /// Current playback position of the active video.
+  Duration get position => _position;
 
-  Future<void> _loadPrefs() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      _prefs = prefs;
-      preferredQualityHeight = prefs.getInt(_prefQualityKey) ?? 0;
-      notifyListeners();
-    } catch (_) {
-      // Preferences are optional; defaults work fine without them.
-    }
+  /// Total duration of the active video (zero until metadata loads).
+  Duration get duration => _duration;
+
+  /// Player volume on a 0–100 scale.
+  double get volume => _volume;
+
+  /// Stream of playback position updates (used by the seek bar).
+  Stream<Duration> get positionStream => _positionController.stream;
+
+  /// Human-readable label for the quality YouTube is currently playing.
+  String get qualityLabel {
+    final q = _value.playbackQuality;
+    if (q == null || q.isEmpty) return 'AUTO';
+    final match = RegExp(r'(\d{3,4})p').firstMatch(q);
+    if (match != null) return '${match.group(1)}p';
+    return switch (q) {
+      'small' => '240p',
+      'medium' => '360p',
+      'large' => '480p',
+      'hd720' => '720p',
+      'hd1080' => '1080p',
+      'hd1440' => '1440p',
+      'hd2160' => '2160p',
+      _ => q.toUpperCase(),
+    };
   }
 
   @override
   void dispose() {
-    _sub.cancel();
-    _completedSub.cancel();
-    _playingSub.cancel();
-    _errorSub.cancel();
-    engine.dispose();
+    _valueSub.cancel();
+    _stateSub.cancel();
+    _positionController.close();
+    unawaited(youtube.close());
     _queue.dispose();
     super.dispose();
+  }
+
+  void _onValueChanged(YoutubePlayerValue value) {
+    final previous = _value;
+    _value = value;
+
+    if (value.error != YoutubeError.none) {
+      if (value.error != previous.error) {
+        error = _messageForError(value.error);
+        _loading = false;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (value.error == YoutubeError.none && previous.error != YoutubeError.none) {
+      error = null;
+      notifyListeners();
+    }
+
+    if (value.metaData.duration > Duration.zero &&
+        value.metaData.duration != _duration) {
+      _duration = value.metaData.duration;
+    }
+
+    if (value.playerState != previous.playerState) {
+      if (value.playerState == PlayerState.playing) {
+        error = null;
+        _loading = false;
+        ended = false;
+      } else if (value.playerState == PlayerState.ended) {
+        _handleEnded();
+      }
+      notifyListeners();
+    }
+  }
+
+  void _onVideoState(YoutubeVideoState state) {
+    if (state.position != _position) {
+      _position = state.position;
+      _positionController.add(_position);
+    }
+  }
+
+  static String _messageForError(YoutubeError error) {
+    return switch (error) {
+      YoutubeError.notEmbeddable ||
+      YoutubeError.sameAsNotEmbeddable ||
+      YoutubeError.sameAsNotEmbeddable2 =>
+        "This video can't be played here — its owner disabled embedding.\n"
+            'Try a different one.',
+      YoutubeError.videoNotFound || YoutubeError.cannotFindVideo =>
+        "This video isn't available anymore.\nTry a different one.",
+      YoutubeError.invalidParam =>
+        "This video couldn't be loaded.\nTry a different one.",
+      YoutubeError.html5Error ||
+      YoutubeError.unknown ||
+      YoutubeError.none =>
+        'There was a problem playing this video.\nTry a different one.',
+    };
   }
 
   void _handleEnded() {
@@ -157,330 +193,49 @@ class PlaybackController extends ChangeNotifier {
   }
 
   /// Loads and plays a single video, recording it in local history.
-  ///
-  /// Stream sources are tried most-reliable-first; if one fails to open
-  /// (e.g. YouTube rejects it), the next candidate plays automatically.
   Future<void> loadAndPlay(VideoResult video) async {
+    final token = ++_loadToken;
     error = null;
     ended = false;
     _loading = true;
-    final token = ++_loadToken;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _positionController.add(_position);
     notifyListeners();
     unawaited(history.record(video));
 
     try {
-      var options = await _optionsFor(video.videoId);
-      if (token != _loadToken) return; // A newer video was requested meanwhile.
-      if (options.isEmpty) {
-        throw const StreamResolveException(
-          'Could not resolve a playable stream for this video.',
-        );
-      }
-
-      var played = false;
-      for (final option in _candidateOrder(options)) {
-        played = await _openOption(option, token);
-        if (token != _loadToken) return;
-        if (played) break;
-        // Drop the failed source so it is never retried for this video.
-        _dropOption(video.videoId, option);
-        final cached = _streamCache[video.videoId];
-        options = cached?.options ?? options;
-      }
-      if (!played) {
-        error = "Couldn't play this video.\nTry a different one.";
-      }
-    } catch (e) {
+      await youtube.loadVideoById(videoId: video.videoId);
       if (token != _loadToken) return;
-      error = e is StreamResolveException
-          ? e.message
-          : 'There was a problem playing this video.\nTry a different one.';
-    } finally {
-      if (token == _loadToken) {
-        _loading = false;
-        notifyListeners();
-      }
+    } catch (_) {
+      if (token != _loadToken) return;
+      _loading = false;
+      error = 'There was a problem playing this video.\nTry a different one.';
+      notifyListeners();
+      return;
     }
+
+    // Resolve the real duration once the player is ready (best-effort).
+    unawaited(_refreshDuration(token));
     unawaited(_refreshRelated(video));
   }
 
-  Future<List<StreamOption>> _optionsFor(String videoId) async {
-    final cached = _fetchCached(videoId);
-    if (cached != null) return cached.options;
-    final options = await _resolver.resolveAll(videoId);
-    _streamCache[videoId] = CacheEntry(options: options, timestamp: DateTime.now());
-    return options;
-  }
-
-void _dropOption(String videoId, StreamOption option) {
-    final entry = _streamCache[videoId];
-    if (entry == null) return;
-    final remaining = entry.options.where((o) => o.url != option.url).toList();
-    _streamCache[videoId] = CacheEntry(options: remaining, timestamp: DateTime.now());
-  }
-
-  /// Orders candidates for playback attempts: the user's preferred pick
-  /// first, then everything else most-reliable-first.
-  List<StreamOption> _candidateOrder(List<StreamOption> options) {
-    final picked = _pickOption(options);
-    final rest = options.where((o) => o.url != picked.url).toList()
-      ..sort(_compareReliability);
-    return [picked, ...rest];
-  }
-
-  /// Reliability order: combined MP4 → HLS → video-only + external audio,
-  /// highest resolution first within each group.
-  static int _compareReliability(StreamOption a, StreamOption b) {
-    int rank(StreamOption o) {
-      if (o.isHls) return 1;
-      if (o.hasSeparateAudio) return 2;
-      return 0;
-    }
-    final r = rank(a).compareTo(rank(b));
-    if (r != 0) return r;
-    return b.height.compareTo(a.height);
-  }
-
-  /// Picks the option matching the saved preference.
-  ///
-  /// An explicit preference picks the highest resolution at or below it
-  /// (falling back to the lowest available). Auto means *most reliable*:
-  /// best combined MP4, then HLS, then anything — NOT blindly the highest,
-  /// since high-resolution adaptive URLs are frequently rejected by YouTube.
-  StreamOption _pickOption(List<StreamOption> options) {
-    if (preferredQualityHeight > 0) {
-      for (final o in options) {
-        if (o.height <= preferredQualityHeight) return o;
-      }
-      return options.last;
-    }
-    final combined = options
-        .where((o) => !o.hasSeparateAudio && !o.isHls)
-        .toList();
-    if (combined.isNotEmpty) return combined.first;
-    final hls = options.where((o) => o.isHls).toList();
-    if (hls.isNotEmpty) return hls.first;
-    return options.first;
-  }
-
-  /// Opens [option] and verifies playback actually starts. Returns false so
-  /// the caller can fall back to another source when YouTube rejects the URL
-  /// or the external audio track never attaches.
-  Future<bool> _openOption(StreamOption option, int token) async {
-    error = null;
-    final finishWatch = _beginPlaybackWatch();
-    await _applyExternalAudio(option.audioUrl);
-    await engine.open(
-      Media(option.url, httpHeaders: _streamHeaders),
-      play: true,
-    );
-    if (token != _loadToken) return true;
-
-    final started = await finishWatch();
-    if (token != _loadToken) return true;
-    if (!started) return false;
-
-    error = null;
-
-    // Adaptive streams must show a real audio track; otherwise the external
-    // audio failed to open and the video would play muted.
-    if (option.hasSeparateAudio) {
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
-      if (token != _loadToken) return true;
-      if (!_hasAudioTrack()) {
-        currentQuality = null;
-        notifyListeners();
-        return false;
-      }
-    }
-
-    currentQuality = option;
-    notifyListeners();
-    return true;
-  }
-
-  /// Starts watching the engine for one playback attempt. Must be called
-  /// BEFORE [engine.open] so early failures are never missed; await the
-  /// returned closure for the outcome.
-  ///
-  /// Outcome: position > 0 → success; engine error → failure; quiet timeout →
-  /// failure (a stall shouldn't burn every candidate).
-  Future<bool> Function() _beginPlaybackWatch({
-    Duration timeout = const Duration(seconds: 10),
-  }) {
-    final completer = Completer<bool>();
-    late final StreamSubscription<Duration> posSub;
-    late final StreamSubscription<String> errSub;
-
-    void finish(bool ok) {
-      if (!completer.isCompleted) completer.complete(ok);
-      posSub.cancel();
-      errSub.cancel();
-    }
-
-    posSub = engine.stream.position.listen((p) {
-      if (p > Duration.zero) finish(true);
-    });
-    errSub = engine.stream.error.listen((_) => finish(false));
-    final timer = Timer(timeout, () => finish(false));
-
-    return () async {
-      final ok = await completer.future;
-      timer.cancel();
-      return ok;
-    };
-  }
-
-  bool _hasAudioTrack() {
+  Future<void> _refreshDuration(int token) async {
     try {
-      final rate = (engine.state.audioParams.sampleRate as num?) ?? 0;
-      if (rate > 0) return true;
-    } catch (_) {}
-    try {
-      if (engine.state.tracks.audio.isNotEmpty) return true;
-    } catch (_) {}
-    return false;
-  }
-
-  /// Points mpv at an external audio track for adaptive (video-only) streams.
-  /// Passing null clears any previously attached track.
-  Future<void> _applyExternalAudio(String? audioUrl) async {
-    final platform = engine.platform;
-    if (platform == null) return;
-    try {
-      (platform as dynamic).setProperty('audio-files', audioUrl ?? '');
-    } catch (_) {
-      // External audio unsupported here; progressive streams still play fine.
-    }
-  }
-
-  /// Strips raw URLs from player errors so users never see a wall of text.
-  static String _sanitizeError(String message) {
-    final cleaned = message
-        .replaceAll(RegExp(r'https?://\S+'), 'stream')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    if (cleaned.isEmpty) return 'Could not open this stream.';
-    return cleaned;
-  }
-
-  /// Persists [option]'s height as the quality preference and applies it to
-  /// the current video when it differs from what is playing.
-  Future<void> chooseQuality(StreamOption option) async {
-    preferredQualityHeight = option.height;
-    unawaited(_prefs?.setInt(_prefQualityKey, option.height));
-    final playing = currentQuality;
-    if (playing == null ||
-        (playing.height == option.height &&
-            playing.hasSeparateAudio == option.hasSeparateAudio)) {
-      notifyListeners();
-      return;
-    }
-    await switchQuality(option);
-  }
-
-  /// Resets the preference to best-available and applies it immediately.
-  Future<void> useBestQuality() async {
-    preferredQualityHeight = 0;
-    unawaited(_prefs?.setInt(_prefQualityKey, 0));
-    final options = availableQualities;
-    if (options.isEmpty) {
-      notifyListeners();
-      return;
-    }
-    final target = _pickOption(options);
-    final playing = currentQuality;
-    if (playing != null &&
-        playing.url == target.url &&
-        playing.height == target.height) {
-      notifyListeners();
-      return;
-    }
-    await switchQuality(target);
-  }
-
-  /// Switches the playing stream to [option], preserving position & state.
-  /// If the new source fails to open, other sources are tried automatically
-  /// before restoring the previous one.
-  Future<void> switchQuality(StreamOption option) async {
-    final previous = currentQuality;
-    final position = engine.state.position;
-    final wasPlaying = engine.state.playing;
-    final token = ++_loadToken;
-    _loading = true;
-    notifyListeners();
-
-    var ok = await _reopen(option, position, wasPlaying, token);
-    if (token != _loadToken) return;
-    if (!ok) {
-      _dropCurrentVideoOption(option);
-      final alternatives =
-          availableQualities.where((o) => o.url != option.url).toList()
-            ..sort(_compareReliability);
-      for (final alt in alternatives) {
-        ok = await _reopen(alt, position, wasPlaying, token);
-        if (token != _loadToken) return;
-        if (ok) break;
-        _dropCurrentVideoOption(alt);
-      }
-    }
-    if (!ok && previous != null) {
-      // Last resort: restore whatever was playing before the switch.
-      ok = await _reopen(previous, position, wasPlaying, token);
+      final seconds = await youtube.duration;
       if (token != _loadToken) return;
-      if (!ok) error = 'Could not switch quality.\nPlease try again.';
+      final d = Duration(milliseconds: (seconds * 1000).round());
+      if (d > Duration.zero && d != _duration) {
+        _duration = d;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Duration is filled in from metadata when playback starts.
     }
-
-    if (token == _loadToken) {
-      _loading = false;
-      notifyListeners();
-    }
-  }
-
-  void _dropCurrentVideoOption(StreamOption option) {
-    final id = current?.videoId;
-    if (id != null) _dropOption(id, option);
-  }
-
-  /// Opens [option] at [position], resuming [resume] playback.
-Future<bool> _reopen(
-    StreamOption option,
-    Duration position,
-    bool resume,
-    int token,
-    ) async {
-    final finishWatch = _beginPlaybackWatch();
-    await _applyExternalAudio(option.audioUrl);
-    await engine.open(
-      Media(option.url, httpHeaders: _streamHeaders),
-      play: resume,
-    );
-    if (token != _loadToken) return true;
-    if (position > Duration.zero) {
-      try {
-        await engine.seek(position);
-      } catch (_) {}
-    }
-    final started = await finishWatch();
-    if (token != _loadToken) return true;
-    if (!started) return false;
-
-    error = null;
-
-    if (option.hasSeparateAudio) {
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
-      if (token != _loadToken) return true;
-      if (!_hasAudioTrack()) return false;
-    }
-
-    currentQuality = option;
-    notifyListeners();
-    return true;
   }
 
   /// Re-attempts playback of the current item (used by the error UI retry).
   Future<void> retry() async {
-    _expireCacheEntry(_queue.current!.videoId);
     final current = _queue.current;
     if (current != null) await loadAndPlay(current);
   }
@@ -559,6 +314,11 @@ Future<bool> _reopen(
     await loadAndPlay(items[start]);
   }
 
+  /// When true and the playlist is exhausted, playback continues with random
+  /// picks from [_radioPool] (used by the Music "Shuffle" mode).
+  bool _radio = false;
+  List<VideoResult> _radioPool = const [];
+
   Future<void> playNext() async {
     if (shuffle && _queue.length > 1) {
       var idx = _random.nextInt(_queue.length);
@@ -593,18 +353,39 @@ Future<bool> _reopen(
     notifyListeners();
   }
 
-  Future<void> play() => engine.play();
-  Future<void> pause() => engine.pause();
-  Future<void> togglePlay() => engine.playOrPause();
-  Future<void> seekTo(Duration position) => engine.seek(position);
-  Future<void> setVolume(double volume) => engine.setVolume(volume);
+  Future<void> play() => youtube.playVideo();
+  Future<void> pause() => youtube.pauseVideo();
+
+  Future<void> togglePlay() async {
+    if (isPlaying) {
+      await pause();
+    } else {
+      await play();
+    }
+  }
+
+  Future<void> seekTo(Duration target) async {
+    var t = target;
+    if (t < Duration.zero) t = Duration.zero;
+    if (_duration > Duration.zero && t > _duration) t = _duration;
+    _position = t;
+    _positionController.add(_position);
+    await youtube.seekTo(
+      seconds: t.inMilliseconds / 1000,
+      allowSeekAhead: true,
+    );
+  }
+
+  Future<void> setVolume(double volume) async {
+    _volume = volume.clamp(0, 100).toDouble();
+    await youtube.setVolume(_volume.round());
+  }
 
   /// Seeks relative to the current position, clamped to the stream bounds.
   Future<void> seekBy(Duration delta) async {
-    final duration = engine.state.duration;
-    var target = engine.state.position + delta;
+    var target = _position + delta;
     if (target < Duration.zero) target = Duration.zero;
-    if (duration > Duration.zero && target > duration) target = duration;
-    await engine.seek(target);
+    if (_duration > Duration.zero && target > _duration) target = _duration;
+    await seekTo(target);
   }
 }

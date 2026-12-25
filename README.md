@@ -69,6 +69,28 @@ session-based queue and a Google-account-backed library.
    Android OAuth client. Until you have a production signing key, the release
    build is signed with the debug key, so the debug SHA-1 works.
 
+#### If Google Sign-In fails
+
+- **"Google Sign-In is not configured"** — `GOOGLE_WEB_CLIENT_ID` was not
+  passed at build/run time (or still has the `YOUR_...` placeholder). Run/build
+  with `--dart-define-from-file=secrets.json`; when launching from Android
+  Studio, add the same flag to **Additional run args** in the run
+  configuration.
+- **`clientConfigurationError` / "serverClientId must be provided"** — Android
+  received no Web client ID. Check `GOOGLE_WEB_CLIENT_ID` in `secrets.json` and
+  that the app was rebuilt after editing it.
+- **`providerConfigurationError`** — Google Play services does not recognize
+  this app. Make sure an **Android** OAuth client exists in the *same* Google
+  Cloud project as the Web client ID, with package name `com.turno.relay` and
+  the SHA-1 printed above. Both debug and the current release build use the
+  debug keystore.
+- **Consent / authorization failures after picking an account** — open
+  **APIs & Services → OAuth consent screen**: the app should be External with
+  your Google account listed as a **test user** while in Testing mode, and
+  `https://www.googleapis.com/auth/youtube.readonly` should be present under
+  **Data Access → Scopes**. Also confirm **YouTube Data API v3** is enabled in
+  the project.
+
 > Playback itself needs **no** key or sign-in — it uses YouTube's embedded
 > player. The API key powers search + trending feeds; sign-in enables the
 > personal library tabs.

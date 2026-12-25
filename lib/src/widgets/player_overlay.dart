@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:media_kit_video/media_kit_video.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import '../models/video_result.dart';
 import '../services/playback_controller.dart';
@@ -7,23 +7,22 @@ import '../theme.dart';
 import '../utils/format.dart';
 import 'player_controls.dart';
 
-/// The full expanded player overlay. Videos are played natively by media_kit
-/// (no YouTube embed at all), so the UI is 100% ours: prev/next right on the
-/// video, custom controls, a YouTube-style like/channel row, and a Related
-/// videos list below it.
+/// The full expanded player overlay. Videos are played by the official
+/// YouTube IFrame player, overlaid with our own custom controls, a
+/// YouTube-style like/channel row, and a Related videos list below it.
 class PlayerOverlay extends StatefulWidget {
   const PlayerOverlay({
     super.key,
     required this.controller,
-    required this.videoController,
     required this.onClose,
     required this.onToggleFullscreen,
+    this.fullscreen = false,
   });
 
   final PlaybackController controller;
-  final VideoController videoController;
   final VoidCallback onClose;
   final VoidCallback onToggleFullscreen;
+  final bool fullscreen;
 
   @override
   State<PlayerOverlay> createState() => _PlayerOverlayState();
@@ -36,58 +35,73 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    return Container(
-      color: AppColors.background,
-      child: Column(
-        children: [
-          _TopBar(controller: controller, onClose: widget.onClose),
-          Expanded(
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
+    final fullscreen = widget.fullscreen;
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final videoHeight = fullscreen
+                ? constraints.maxHeight
+                : ((width - 24).clamp(0.0, double.infinity)) * 9 / 16;
+            return ColoredBox(
+              color: fullscreen ? Colors.black : AppColors.background,
+              child: Column(
+                children: [
+                  // Keep the slot stable so the player widget below is never
+                  // remounted when toggling fullscreen.
+                  Visibility(
+                    visible: !fullscreen,
+                    child: _TopBar(
+                      controller: controller,
+                      onClose: widget.onClose,
+                    ),
+                  ),
+                  SizedBox(
+                    height: videoHeight,
                     child: PlayerSurface(
                       controller: controller,
-                      videoController: widget.videoController,
+                      fullscreen: fullscreen,
                       onToggleFullscreen: widget.onToggleFullscreen,
                     ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                _NowPlaying(controller: controller),
-                _ActionRow(
-                  controller: controller,
-                  liked: _liked,
-                  subscribed: _subscribed,
-                  onToggleLike: () => setState(() => _liked = !_liked),
-                  onToggleSubscribe: () =>
-                      setState(() => _subscribed = !_subscribed),
-                ),
-                const Divider(height: 1),
-                Expanded(child: _RelatedSection(controller: controller)),
-              ],
-            ),
-          ),
-        ],
-      ),
+                  if (!fullscreen) ...[
+                    const SizedBox(height: 6),
+                    _NowPlaying(controller: controller),
+                    _ActionRow(
+                      controller: controller,
+                      liked: _liked,
+                      subscribed: _subscribed,
+                      onToggleLike: () => setState(() => _liked = !_liked),
+                      onToggleSubscribe: () =>
+                          setState(() => _subscribed = !_subscribed),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(child: _RelatedSection(controller: controller)),
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }
 
-/// The native video surface with our custom controls drawn on top.
+/// The YouTube player surface with our custom controls drawn on top.
 class PlayerSurface extends StatelessWidget {
   const PlayerSurface({
     super.key,
     required this.controller,
-    required this.videoController,
     required this.onToggleFullscreen,
+    this.fullscreen = false,
   });
 
   final PlaybackController controller;
-  final VideoController videoController;
   final VoidCallback onToggleFullscreen;
+  final bool fullscreen;
 
   @override
   Widget build(BuildContext context) {
@@ -97,27 +111,46 @@ class PlayerSurface extends StatelessWidget {
         final hasNext = controller.hasNext;
         final hasPrev = controller.hasPrevious;
         final error = controller.error;
-        return AspectRatio(
-          aspectRatio: 16 / 9,
-          child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Video(
-                  controller: videoController,
-                  controls: NoVideoControls,
-                  fill: Colors.black,
+        return ColoredBox(
+          color: fullscreen ? Colors.black : Colors.transparent,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: fullscreen ? 0 : 12),
+            child: Center(
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: ClipRRect(
+                  borderRadius:
+                      fullscreen ? BorderRadius.zero : BorderRadius.circular(14),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(
+                        color: Colors.black,
+                        child: YoutubePlayer(
+                          controller: controller.youtube,
+                          aspectRatio: 16 / 9,
+                          enableFullScreenOnVerticalDrag: false,
+                          autoFullScreen: false,
+                          backgroundColor: Colors.black,
+                        ),
+                      ),
+                      PlayerControls(
+                        player: controller,
+                        isFullscreen: fullscreen,
+                        canPrevious: hasPrev,
+                        canNext: hasNext,
+                        onToggleFullscreen: onToggleFullscreen,
+                      ),
+                      if (error != null)
+                        _PlaybackError(
+                          message: error,
+                          onRetry: controller.retry,
+                          onNext: hasNext ? controller.playNext : null,
+                        ),
+                    ],
+                  ),
                 ),
-                PlayerControls(
-                  player: controller,
-                  isFullscreen: false,
-                  canPrevious: hasPrev,
-                  canNext: hasNext,
-                  onToggleFullscreen: onToggleFullscreen,
-                ),
-                if (error != null)
-                  _PlaybackError(message: error, onRetry: controller.retry),
-              ],
+              ),
             ),
           ),
         );
@@ -492,15 +525,20 @@ class _RelatedTile extends StatelessWidget {
 }
 
 class _PlaybackError extends StatelessWidget {
-  const _PlaybackError({required this.message, required this.onRetry});
+  const _PlaybackError({
+    required this.message,
+    required this.onRetry,
+    this.onNext,
+  });
 
   final String message;
   final VoidCallback onRetry;
+  final VoidCallback? onNext;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: Colors.black.withValues(alpha: 0.55),
+      color: Colors.black.withValues(alpha: 0.65),
       alignment: Alignment.center,
       padding: const EdgeInsets.all(20),
       child: Column(
@@ -518,13 +556,31 @@ class _PlaybackError extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
-          FilledButton(
-            onPressed: onRetry,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 42),
-              padding: const EdgeInsets.symmetric(horizontal: 22),
-            ),
-            child: const Text('Retry'),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              OutlinedButton(
+                onPressed: onRetry,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 42),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white38),
+                ),
+                child: const Text('Retry'),
+              ),
+              if (onNext != null) ...[
+                const SizedBox(width: 10),
+                FilledButton(
+                  onPressed: onNext,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                  ),
+                  child: const Text('Next video'),
+                ),
+              ],
+            ],
           ),
         ],
       ),

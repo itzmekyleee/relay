@@ -35,6 +35,42 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
   bool _loading = false;
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    widget.auth.addListener(_onAuthChanged);
+    if (widget.auth.isSignedIn) _loadChannels();
+  }
+
+  @override
+  void didUpdateWidget(covariant SubscriptionsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.auth != widget.auth) {
+      oldWidget.auth.removeListener(_onAuthChanged);
+      widget.auth.addListener(_onAuthChanged);
+      if (widget.auth.isSignedIn) _loadChannels();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.auth.removeListener(_onAuthChanged);
+    super.dispose();
+  }
+
+  void _onAuthChanged() {
+    if (!mounted) return;
+    if (widget.auth.isSignedIn) {
+      _loadChannels();
+    } else {
+      setState(() {
+        _channels = null;
+        _error = null;
+        _loading = false;
+      });
+    }
+  }
+
   Future<void> _loadChannels() async {
     final token = widget.auth.accessToken;
     if (token == null || token.isEmpty) {
@@ -50,7 +86,10 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
       _error = null;
     });
     try {
-      final channels = await YouTubeFeed.subscriptions(token: token, maxResults: 30);
+      final channels = await YouTubeFeed.subscriptions(
+        token: token,
+        maxResults: 30,
+      );
       if (!mounted) return;
       setState(() {
         _channels = channels;
@@ -96,7 +135,6 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
                     message:
                         'Sign in with Google to browse the channels you '
                         'subscribe to and their latest uploads.',
-                    onSignedIn: _loadChannels,
                   ),
           ),
         ],
@@ -190,7 +228,10 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
                           ? null
                           : NetworkImage(c.thumbnailUrl),
                       child: c.thumbnailUrl.isEmpty
-                          ? const Icon(Icons.person_rounded, color: Colors.white38)
+                          ? const Icon(
+                              Icons.person_rounded,
+                              color: Colors.white38,
+                            )
                           : null,
                     ),
                     const SizedBox(height: 6),

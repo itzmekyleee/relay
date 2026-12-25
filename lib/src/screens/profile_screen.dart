@@ -54,8 +54,7 @@ class ProfileScreen extends StatelessWidget {
       MaterialPageRoute<void>(
         builder: (_) => VideoListScreen(
           title: 'Watch history',
-          load: () async =>
-              history.entries.map((e) => e.toVideo()).toList(),
+          load: () async => history.entries.map((e) => e.toVideo()).toList(),
           controller: controller,
           shuffle: true,
           shuffleLabel: 'Shuffle history',
@@ -72,7 +71,12 @@ class ProfileScreen extends StatelessWidget {
       child: Column(
         children: [
           const TabHeader(title: 'You', leading: Icons.person_rounded),
-          Expanded(child: _buildBody(context)),
+          Expanded(
+            child: AnimatedBuilder(
+              animation: auth,
+              builder: (context, _) => _buildBody(context),
+            ),
+          ),
         ],
       ),
     );

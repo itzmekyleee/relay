@@ -18,16 +18,17 @@
 /// `com.turno.relay` with your debug keystore SHA-1 (see README).
 abstract final class Config {
   /// Public YouTube Data API v3 key (no billing required for search).
-  static const String youtubeApiKey =
-      String.fromEnvironment('YOUTUBE_API_KEY');
+  static const String youtubeApiKey = String.fromEnvironment('YOUTUBE_API_KEY');
 
   /// OAuth 2.0 Web client ID for Google Sign-In.
-  static const String googleWebClientId =
-      String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+  static const String googleWebClientId = String.fromEnvironment(
+    'GOOGLE_WEB_CLIENT_ID',
+  );
 
   /// YouTube InnerTube API key used for native stream resolution.
-  static const String innerTubeApiKey =
-      String.fromEnvironment('INNERTUBE_API_KEY');
+  static const String innerTubeApiKey = String.fromEnvironment(
+    'INNERTUBE_API_KEY',
+  );
 
   static const String youtubeSearchEndpoint =
       'https://www.googleapis.com/youtube/v3/search';
@@ -51,9 +52,10 @@ abstract final class Config {
   static const int musicCategoryId = 10;
 
   /// OAuth scopes requested at sign-in.
+  ///
+  /// Basic profile info (name, email, photo) already comes from the Google
+  /// Sign-In ID token, so only the YouTube Data API scope is requested here.
   static const List<String> googleSignInScopes = [
     'https://www.googleapis.com/auth/youtube.readonly',
-    'https://www.googleapis.com/auth/userinfo.profile',
-    'https://www.googleapis.com/auth/userinfo.email',
   ];
 }

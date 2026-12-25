@@ -22,20 +22,28 @@ class SignInPrompt extends StatelessWidget {
   Future<void> _signIn(BuildContext context) async {
     try {
       await auth.signIn();
+      if (!context.mounted || !auth.isSignedIn) return;
       onSignedIn?.call();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Signed in with Google'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Signed in with Google'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     } on AuthException catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(e.message),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Sign-in failed. Please try again.'),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -51,7 +59,11 @@ class SignInPrompt extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.account_circle_rounded, size: 56, color: Colors.white24),
+            const Icon(
+              Icons.account_circle_rounded,
+              size: 56,
+              color: Colors.white24,
+            ),
             const SizedBox(height: 14),
             Text(
               title,

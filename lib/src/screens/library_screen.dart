@@ -73,10 +73,8 @@ class LibraryScreen extends StatelessWidget {
   void _openPlaylists(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _PlaylistsScreen(
-          controller: controller,
-          token: auth.accessToken!,
-        ),
+        builder: (_) =>
+            _PlaylistsScreen(controller: controller, token: auth.accessToken!),
       ),
     );
   }
@@ -89,9 +87,25 @@ class LibraryScreen extends StatelessWidget {
     }
     try {
       await auth.signIn();
-      if (context.mounted) action();
-    } on Exception {
-      // Failure is surfaced by the sign-in prompt / snackbar.
+      if (context.mounted && auth.isSignedIn) action();
+    } on AuthException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.message),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Sign-in failed. Please try again.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     }
   }
 
@@ -101,10 +115,13 @@ class LibraryScreen extends StatelessWidget {
       bottom: false,
       child: Column(
         children: [
-          const TabHeader(title: 'Library', leading: Icons.video_library_rounded),
+          const TabHeader(
+            title: 'Library',
+            leading: Icons.video_library_rounded,
+          ),
           Expanded(
             child: AnimatedBuilder(
-              animation: history,
+              animation: Listenable.merge([history, auth]),
               builder: (context, _) => ListView(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 children: [
@@ -121,7 +138,8 @@ class LibraryScreen extends StatelessWidget {
                     subtitle: auth.isSignedIn
                         ? 'From your Google account'
                         : 'Requires Google sign-in',
-                    onTap: () => _requireSignIn(context, () => _openLiked(context)),
+                    onTap: () =>
+                        _requireSignIn(context, () => _openLiked(context)),
                   ),
                   _MenuTile(
                     icon: Icons.queue_music_rounded,
