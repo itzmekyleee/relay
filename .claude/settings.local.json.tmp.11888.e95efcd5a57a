@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(flutter pub *)",
+      "Bash(flutter analyze *)",
+      "Bash(flutter build *)",
+      "Bash(git add *)",
+      "Bash(git commit -m 'Improve UI: modern YouTube-like floating nav bar, fix video playback, configure Google Sign-In *)",
+      "Bash(git push *)",
+      "Bash(git commit *)"
+    ]
+  }
+}

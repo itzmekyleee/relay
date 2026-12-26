@@ -8,12 +8,13 @@ import '../widgets/mini_player_bar.dart';
 import '../widgets/modern_nav_bar.dart';
 import '../widgets/player_overlay.dart';
 import 'home_screen.dart';
+import 'history_screen.dart';
 import 'library_screen.dart';
 import 'music_screen.dart';
 import 'profile_screen.dart';
 import 'subscriptions_screen.dart';
 
-/// Top-level app shell: owns the shared services, hosts the 5 tabs (state is
+/// Top-level app shell: owns the shared services, hosts the 6 tabs (state is
 /// preserved) and slides the full player overlay up from the bottom. The
 /// overlay stays mounted even when collapsed so the embedded YouTube player
 /// keeps playing audio while browsing.
@@ -63,6 +64,11 @@ class _HomeShellState extends State<HomeShell> {
       ),
       LibraryScreen(controller: _player, auth: _auth, history: _history),
       ProfileScreen(controller: _player, auth: _auth, history: _history),
+      HistoryScreen(
+        controller: _player,
+        history: _history,
+        onOpenPlayer: () => setState(() => _playerOpen = true),
+      ),
     ];
   }
 
@@ -172,6 +178,7 @@ class _HomeShellState extends State<HomeShell> {
                 : ModernNavBar(
                     index: _tab,
                     onSelected: (i) => setState(() => _tab = i),
+                    onOpenPlayer: () => setState(() => _playerOpen = true),
                   ),
           ),
         ],
