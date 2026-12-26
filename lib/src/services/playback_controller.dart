@@ -17,6 +17,12 @@ import 'youtube_api.dart';
 /// Videos are played by the official YouTube IFrame Player API (embedded in a
 /// WebView), so playback keeps working without fragile stream extraction.
 class PlaybackController extends ChangeNotifier {
+  /// Client identity sent to YouTube as both the page origin (and therefore
+  /// the HTTP Referer for subresources) and the `origin` / `widget_referrer`
+  /// player vars. Without this YouTube rejects embedded playback with error
+  /// 153 (missing API client identity). Matches the app's Android package id.
+  static const String youtubeClientOrigin = 'https://com.turno.relay';
+
   PlaybackController({required this.history}) {
     youtube = YoutubePlayerController(
       params: const YoutubePlayerParams(
@@ -24,7 +30,7 @@ class PlaybackController extends ChangeNotifier {
         showFullscreenButton: false,
         enableKeyboard: false,
         privacyEnhancedMode: false,
-        origin: 'https://www.youtube.com',
+        origin: youtubeClientOrigin,
         videoStateUpdateInterval: 200,
       ),
       onWebResourceError: (resourceError) {
@@ -62,6 +68,27 @@ class PlaybackController extends ChangeNotifier {
   Duration _duration = Duration.zero;
   double _volume = 100;
   int _loadToken = 0;
+  bool _playerInitialized = false;
+
+  /// Loads the embedded player HTML exactly once into the WebView, using
+  /// [youtubeClientOrigin] as the document base URL so YouTube receives the
+  /// client identity. Safe to call from both the widget and playback paths.
+  Future<void> ensurePlayerInitialized() async {
+    if (_playerInitialized) return;
+    _playerInitialized = true;
+    try {
+      await youtube.initWithParams(
+        params: youtube.params,
+        baseUrl: '$youtubeClientOrigin/',
+      );
+    } catch (error) {
+      _playerInitialized = false;
+      this.error = 'Could not load the YouTube player.\n'
+          'Check your connection and try again.';
+      _loading = false;
+      notifyListeners();
+    }
+  }
 
 
   /// Related videos for the currently playing item (player screen list).
@@ -133,15 +160,18 @@ class PlaybackController extends ChangeNotifier {
     _value = value;
 
     if (value.error != YoutubeError.none) {
-      if (value.error != previous.error) {
-        error = _messageForError(value.error);
+      final message = _messageForError(value.error);
+      if (error != message || _loading) {
+        error = message;
         _loading = false;
         notifyListeners();
       }
       return;
     }
 
-    if (value.error == YoutubeError.none && previous.error != YoutubeError.none) {
+    if (value.error == YoutubeError.none &&
+        previous.error != YoutubeError.none &&
+        error != null) {
       error = null;
       notifyListeners();
     }
@@ -203,6 +233,10 @@ class PlaybackController extends ChangeNotifier {
     _positionController.add(_position);
     notifyListeners();
     unawaited(history.record(video));
+    // Clear any leftover error in the underlying controller so an identical
+    // error code on the next video still surfaces as a fresh error event.
+    youtube.update(error: YoutubeError.none);
+    unawaited(ensurePlayerInitialized());
 
     try {
       await youtube.loadVideoById(videoId: video.videoId);

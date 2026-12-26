@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import '../models/video_result.dart';
@@ -126,13 +129,7 @@ class PlayerSurface extends StatelessWidget {
                     children: [
                       ColoredBox(
                         color: Colors.black,
-                        child: YoutubePlayer(
-                          controller: controller.youtube,
-                          aspectRatio: 16 / 9,
-                          enableFullScreenOnVerticalDrag: false,
-                          autoFullScreen: false,
-                          backgroundColor: Colors.black,
-                        ),
+                        child: _YoutubeWebView(player: controller),
                       ),
                       PlayerControls(
                         player: controller,
@@ -520,6 +517,38 @@ class _RelatedTile extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Hosts the YouTube IFrame WebView directly in our own [Stack] so the custom
+/// controls and error UI are painted above it (the package's mobile
+/// [YoutubePlayer] renders its WebView in a separate overlay portal).
+class _YoutubeWebView extends StatefulWidget {
+  const _YoutubeWebView({required this.player});
+
+  final PlaybackController player;
+
+  @override
+  State<_YoutubeWebView> createState() => _YoutubeWebViewState();
+}
+
+class _YoutubeWebViewState extends State<_YoutubeWebView> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.player.ensurePlayerInitialized());
+    unawaited(
+      widget.player.youtube.webViewController
+          .setBackgroundColor(Colors.black)
+          .catchError((Object _) {}),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return WebViewWidget(
+      controller: widget.player.youtube.webViewController,
     );
   }
 }
