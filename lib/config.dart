@@ -21,8 +21,12 @@ abstract final class Config {
   static const String youtubeApiKey = String.fromEnvironment('YOUTUBE_API_KEY');
 
   /// OAuth 2.0 Web client ID for Google Sign-In.
+  ///
+  /// Must be configured by passing `--dart-define-from-file=secrets.json`
+  /// at build/run time (see README and secrets.example.json).
   static const String googleWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
+    defaultValue: '',
   );
 
   /// YouTube InnerTube API key used for native stream resolution.

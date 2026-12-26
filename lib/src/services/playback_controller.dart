@@ -72,7 +72,8 @@ class PlaybackController extends ChangeNotifier {
 
   /// Loads the embedded player HTML exactly once into the WebView, using
   /// [youtubeClientOrigin] as the document base URL so YouTube receives the
-  /// client identity. Safe to call from both the widget and playback paths.
+  /// client identity. Without this YouTube rejects embedded playback with error
+  /// 153 (missing API client identity). Matches the app's Android package id.
   Future<void> ensurePlayerInitialized() async {
     if (_playerInitialized) return;
     _playerInitialized = true;
@@ -236,7 +237,7 @@ class PlaybackController extends ChangeNotifier {
     // Clear any leftover error in the underlying controller so an identical
     // error code on the next video still surfaces as a fresh error event.
     youtube.update(error: YoutubeError.none);
-    unawaited(ensurePlayerInitialized());
+    await ensurePlayerInitialized();
 
     try {
       await youtube.loadVideoById(videoId: video.videoId);
